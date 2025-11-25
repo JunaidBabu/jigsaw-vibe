@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Drag & Drop Jigsaw Puzzle</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #3e2723;
+            /* Simple wood texture pattern */
+            background-image:
+                repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.05) 0px, rgba(255, 255, 255, 0.05) 2px, transparent 2px, transparent 10px),
+                linear-gradient(to bottom, #4e342e, #3e2723);
+            color: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            margin: 0;
+            height: 100vh;
+            box-sizing: border-box;
+            overflow: hidden;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        .controls {
+            background: rgba(0, 0, 0, 0.6);
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 20px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 15px;
+            justify-content: center;
+            align-items: center;
+            flex-shrink: 0;
+            z-index: 10;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+        }
+
+        /* ... buttons and inputs ... */
+
+        .canvas-container {
+            flex-grow: 1;
+            width: 100%;
+            max-width: 100vw;
+            /* Full width */
+            overflow: hidden;
+            /* Canvas handles interaction */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            /* Center the canvas */
+            /* Transparent background to show wood texture */
+            background-color: transparent;
+            position: relative;
+        }
+
+        canvas {
+            cursor: grab;
+        }
+
+        canvas:active {
+            cursor: grabbing;
+        }
+
+        #status {
+            margin-top: 10px;
+            color: #00ff00;
+            font-size: 1.2em;
+            font-weight: bold;
+            min-height: 1.5em;
+            flex-shrink: 0;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>Drag & Drop Jigsaw</h1>
+
+    <div class="controls">
+        <input type="file" id="imageLoader" accept="image/*">
+        <label>Rows: <input type="number" id="rowsInput" value="3" min="2" max="8"></label>
+        <label>Cols: <input type="number" id="colsInput" value="3" min="2" max="8"></label>
+        <button onclick="startGame()">Scramble & Start</button>
+    </div>
+
+    <div class="canvas-container">
+        <canvas id="puzzleCanvas"></canvas>
+    </div>
+    <div id="status"></div>
+
+    <script>
+        const canvas = document.getElementById('puzzleCanvas');
+        const ctx = canvas.getContext('2d');
+        const statusDiv = document.getElementById('status');
+
+        // Game State
+        let img = new Image();
+        let pieces = [];
+        let rows = 3;
+        let cols = 3;
+        let pieceWidth, pieceHeight;
+        let puzzleStartX = 0, puzzleStartY = 0;
+        let puzzleWidth = 0, puzzleHeight = 0;
+        let selectedGroup = null; // Array of pieces currently being dragged
+        let mouseOffset = { x: 0, y: 0 }; // Offset from the *clicked piece's* top-left
+        let clickedPiece = null; // The specific piece within the group that was clicked
+
+        // Constants
+        const TAB_SIZE_PCT = 0.25;
+        const SNAP_DISTANCE = 30; // Pixels
+
+        // 1. Listen for Image Upload
+        document.getElementById('imageLoader').addEventListener('change', function (e) {
+            const reader = new FileReader();
+            reader.onload = function (event) {
+                img.onload = function () {
+                    // Image loaded, waiting for user to click Start
+                    console.log("Image loaded, ready to start.");
+                }
+                img.src = event.target.result;
+            }
+            if (e.target.files[0]) {
+                reader.readAsDataURL(e.target.files[0]);
+            }
+        });
+
+        // 2. Handle Interaction
+        canvas.addEventListener('mousedown', onMouseDown);
+        canvas.addEventListener('mousemove', onMouseMove);
+        canvas.addEventListener('mouseup', onMouseUp);
+        canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+        canvas.addEventListener('touchmove', onTouchMove, { passive: false });
+        canvas.addEventListener('touchend', onTouchEnd, { passive: false });
+
+        function startGame() {
+            if (!img.src) {
+                alert("Please upload an image first!");
+                return;
+            }
+
+            // Hide UI
+            document.querySelector('h1').style.display = 'none';
+            document.querySelector('.controls').classList.add('hidden');
+
+            rows = parseInt(document.getElementById('rowsInput').value);
+            cols = parseInt(document.getElementById('colsInput').value);
+            statusDiv.innerText = "";
+            selectedGroup = null;
+            clickedPiece = null;
+
+            // Resize canvas
+            // We want the puzzle to fit within the screen with some padding
+            const padding = 50;
+            const availableW = window.innerWidth - padding * 2;
+            const availableH = window.innerHeight - 100; // Less vertical space needed now
+
+            let scale = 1;
+            // Fit image to available space
+            scale = Math.min(availableW / img.width, availableH / img.height);
+
+            // But don't make it too small if the image is tiny
+            if (scale > 1) scale = 1;
+
+            puzzleWidth = img.width * scale;
+            puzzleHeight = img.height * scale;
+
+            // Canvas should be at least window size, or larger if needed for scattering?
+            // User wants canvas border to fit screen.
+            // Let's make canvas exactly window size (minus controls) and use scrolling if needed?
+            // Or just fit everything in view.
+
+            // Let's try to fit the puzzle in the view, and make the canvas slightly larger for scattering space.
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+
+            pieceWidth = puzzleWidth / cols;
+            pieceHeight = puzzleHeight / rows;
+
+            // Center the puzzle target area
+            puzzleStartX = (canvas.width - puzzleWidth) / 2;
+            puzzleStartY = (canvas.height - puzzleHeight) / 2;
+
+            initPieces(puzzleStartX, puzzleStartY, puzzleWidth, puzzleHeight);
+            sortPieces(); // Initial sort
+            drawPuzzle();
+        }
+
+        function sortPieces() {
+            pieces.sort((a, b) => {
+                // 1. Locked pieces at bottom
+                if (a.isLocked !== b.isLocked) return a.isLocked ? -1 : 1;
+
+                // 2. Selected group at top
+                const aSel = selectedGroup && selectedGroup.includes(a);
+                const bSel = selectedGroup && selectedGroup.includes(b);
+                if (aSel !== bSel) return aSel ? 1 : -1;
+
+                // 3. Size (Larger groups at bottom -> smaller index)
+                // We want smaller groups to be drawn LAST (on top)
+                // So larger groups should have smaller index.
+                // b.group.length - a.group.length:
+                // If b=1, a=10 -> 1-10 = -9 -> a comes first (bottom). Correct.
+                return b.group.length - a.group.length;
+            });
+        }
+
+        function initPieces(startX, startY, totalW, totalH) {
+            pieces = [];
+            const gridShapes = [];
+
+            // Generate Shapes
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    let shape = { top: 0, right: 0, bottom: 0, left: 0 };
+                    if (r === 0) shape.top = 0;
+                    else shape.top = -gridShapes[(r - 1) * cols + c].bottom;
+                    if (c === 0) shape.left = 0;
+                    else shape.left = -gridShapes[r * cols + (c - 1)].right;
+                    if (c === cols - 1) shape.right = 0;
+                    else shape.right = Math.random() > 0.5 ? 1 : -1;
+                    if (r === rows - 1) shape.bottom = 0;
+                    else shape.bottom = Math.random() > 0.5 ? 1 : -1;
+                    gridShapes.push(shape);
+                }
+            }
+
+            // Create Pieces
+            for (let i = 0; i < rows * cols; i++) {
+                const r = Math.floor(i / cols);
+                const c = i % cols;
+
+                const targetX = startX + c * pieceWidth;
+                const targetY = startY + r * pieceHeight;
+
+                // Scatter randomly WITHIN SCREEN BOUNDS initially
+                // We want them to be accessible without scrolling if possible, 
+                // or at least within the visible window area + some buffer.
+                const spawnW = Math.min(canvas.width, window.innerWidth - pieceWidth);
+                const spawnH = Math.min(canvas.height, window.innerHeight - pieceHeight);
+
+                const currentX = Math.random() * spawnW;
+                const currentY = Math.random() * spawnH;
+
+                const p = {
+                    solIndex: i,
+                    row: r,
+                    col: c,
+                    currentX: currentX,
+                    currentY: currentY,
+                    targetX: targetX,
+                    targetY: targetY,
+                    shape: gridShapes[i],
+                    isLocked: false,
+                    group: null // Will be set below
+                };
+                p.group = [p]; // Initially each piece is its own group
+                pieces.push(p);
+            }
+        }
+
+        function drawPuzzle() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Draw Board Area with Wooden Frame
+            const frameThickness = 20;
+
+            ctx.save();
+
+            // Frame Shadow
+            ctx.shadowColor = "rgba(0,0,0,0.5)";
+            ctx.shadowBlur = 20;
+            ctx.shadowOffsetX = 10;
+            ctx.shadowOffsetY = 10;
+
+            // Frame Body (Dark Wood)
+            ctx.fillStyle = "#3e2723";
+            ctx.fillRect(puzzleStartX - frameThickness, puzzleStartY - frameThickness, puzzleWidth + frameThickness * 2, puzzleHeight + frameThickness * 2);
+
+            // Frame Bevel/Detail (Lighter Wood Border)
+            ctx.shadowColor = "transparent"; // Reset shadow for stroke
+            ctx.strokeStyle = "#5d4037";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(puzzleStartX - frameThickness, puzzleStartY - frameThickness, puzzleWidth + frameThickness * 2, puzzleHeight + frameThickness * 2);
+
+            // Inner Board Area (Darker felt/wood background)
+            ctx.fillStyle = "#261612";
+            ctx.fillRect(puzzleStartX, puzzleStartY, puzzleWidth, puzzleHeight);
+
+            ctx.restore();
+
+            // Draw Locked Pieces (Bottom Layer)
+            for (const piece of pieces) {
+                if (piece.isLocked) {
+                    drawPiece(piece);
+                }
+            }
+
+            // Draw Loose Pieces (Top Layer)
+            for (const piece of pieces) {
+                if (!piece.isLocked) {
+                    drawPiece(piece);
+                }
+            }
+        }
+
+        function drawPiece(piece) {
+            ctx.save();
+
+            const x = piece.currentX;
+            const y = piece.currentY;
+
+            // Path
+            drawPiecePath(ctx, x, y, pieceWidth, pieceHeight, piece.shape);
+
+            // Clip & Draw Image
+            ctx.clip();
+
+            const imgPieceW = img.width / cols;
+            const imgPieceH = img.height / rows;
+            const srcX = piece.col * imgPieceW;
+            const srcY = piece.row * imgPieceH;
+
+            // Draw image scaled to fit piece
+            // We need to account for tabs.
+            // The piece shape (x, y, w, h) corresponds to the grid cell.
+            // The image chunk (srcX, srcY, imgW, imgH) corresponds to the grid cell.
+            // We draw the image chunk at (x, y) with size (w, h).
+            // But we need to draw EXTRA for tabs.
+
+            const tabW = pieceWidth * TAB_SIZE_PCT;
+            const tabH = pieceHeight * TAB_SIZE_PCT;
+
+            // Source coords including tabs
+            const sX = srcX - imgPieceW * TAB_SIZE_PCT;
+            const sY = srcY - imgPieceH * TAB_SIZE_PCT;
+            const sW = imgPieceW * (1 + 2 * TAB_SIZE_PCT);
+            const sH = imgPieceH * (1 + 2 * TAB_SIZE_PCT);
+
+            // Dest coords including tabs
+            const dX = x - pieceWidth * TAB_SIZE_PCT;
+            const dY = y - pieceHeight * TAB_SIZE_PCT;
+            const dW = pieceWidth * (1 + 2 * TAB_SIZE_PCT);
+            const dH = pieceHeight * (1 + 2 * TAB_SIZE_PCT);
+
+            ctx.drawImage(img, sX, sY, sW, sH, dX, dY, dW, dH);
+
+            // Stroke
+            ctx.strokeStyle = "#fff";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Highlight selected group
+            if (selectedGroup && selectedGroup.includes(piece)) {
+                ctx.strokeStyle = "yellow";
+                ctx.lineWidth = 3;
+                ctx.stroke();
+            }
+
+            ctx.restore();
+        }
+
+        function drawPiecePath(ctx, x, y, w, h, shape) {
+            ctx.beginPath();
+            const sz = Math.min(w, h);
+            const tabSize = sz * TAB_SIZE_PCT;
+
+            // Top Left
+            ctx.moveTo(x, y);
+
+            // Top
+            if (shape.top === 1) {
+                ctx.lineTo(x + w / 2 - tabSize, y);
+                ctx.bezierCurveTo(x + w / 2 - tabSize, y - tabSize, x + w / 2 + tabSize, y - tabSize, x + w / 2 + tabSize, y);
+                ctx.lineTo(x + w, y);
+            } else if (shape.top === -1) {
+                ctx.lineTo(x + w / 2 - tabSize, y);
+                ctx.bezierCurveTo(x + w / 2 - tabSize, y + tabSize, x + w / 2 + tabSize, y + tabSize, x + w / 2 + tabSize, y);
+                ctx.lineTo(x + w, y);
+            } else {
+                ctx.lineTo(x + w, y);
+            }
+
+            // Right
+            if (shape.right === 1) {
+                ctx.lineTo(x + w, y + h / 2 - tabSize);
+                ctx.bezierCurveTo(x + w + tabSize, y + h / 2 - tabSize, x + w + tabSize, y + h / 2 + tabSize, x + w, y + h / 2 + tabSize);
+                ctx.lineTo(x + w, y + h);
+            } else if (shape.right === -1) {
+                ctx.lineTo(x + w, y + h / 2 - tabSize);
+                ctx.bezierCurveTo(x + w - tabSize, y + h / 2 - tabSize, x + w - tabSize, y + h / 2 + tabSize, x + w, y + h / 2 + tabSize);
+                ctx.lineTo(x + w, y + h);
+            } else {
+                ctx.lineTo(x + w, y + h);
+            }
+
+            // Bottom
+            if (shape.bottom === 1) {
+                ctx.lineTo(x + w / 2 + tabSize, y + h);
+                ctx.bezierCurveTo(x + w / 2 + tabSize, y + h + tabSize, x + w / 2 - tabSize, y + h + tabSize, x + w / 2 - tabSize, y + h);
+                ctx.lineTo(x, y + h);
+            } else if (shape.bottom === -1) {
+                ctx.lineTo(x + w / 2 + tabSize, y + h);
+                ctx.bezierCurveTo(x + w / 2 + tabSize, y + h - tabSize, x + w / 2 - tabSize, y + h - tabSize, x + w / 2 - tabSize, y + h);
+                ctx.lineTo(x, y + h);
+            } else {
+                ctx.lineTo(x, y + h);
+            }
+
+            // Left
+            if (shape.left === 1) {
+                ctx.lineTo(x, y + h / 2 + tabSize);
+                ctx.bezierCurveTo(x - tabSize, y + h / 2 + tabSize, x - tabSize, y + h / 2 - tabSize, x, y + h / 2 - tabSize);
+                ctx.lineTo(x, y);
+            } else if (shape.left === -1) {
+                ctx.lineTo(x, y + h / 2 + tabSize);
+                ctx.bezierCurveTo(x + tabSize, y + h / 2 + tabSize, x + tabSize, y + h / 2 - tabSize, x, y + h / 2 - tabSize);
+                ctx.lineTo(x, y);
+            } else {
+                ctx.lineTo(x, y);
+            }
+            ctx.closePath();
+        }
+
+        // Interaction
+        function getMousePos(e) {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top
+            };
+        }
+
+
+
+        function onMouseDown(e) {
+            const pos = getMousePos(e);
+            // Iterate backwards to find top-most piece
+            for (let i = pieces.length - 1; i >= 0; i--) {
+                const p = pieces[i];
+                if (p.isLocked) continue;
+
+                // Use precise hit testing with the piece path
+                drawPiecePath(ctx, p.currentX, p.currentY, pieceWidth, pieceHeight, p.shape);
+                if (ctx.isPointInPath(pos.x, pos.y)) {
+
+                    clickedPiece = p;
+                    selectedGroup = p.group;
+
+                    // Calculate offset for the CLICKED piece
+                    mouseOffset.x = pos.x - p.currentX;
+                    mouseOffset.y = pos.y - p.currentY;
+
+                    // Re-sort to put selected on top
+                    sortPieces();
+
+                    drawPuzzle();
+                    return;
+                }
+            }
+        }
+
+        function onMouseMove(e) {
+            if (selectedGroup && clickedPiece) {
+                const pos = getMousePos(e);
+
+                // Calculate new position for the CLICKED piece
+                const newX = pos.x - mouseOffset.x;
+                const newY = pos.y - mouseOffset.y;
+
+                // Calculate delta
+                const dx = newX - clickedPiece.currentX;
+                const dy = newY - clickedPiece.currentY;
+
+                // Apply delta to ALL pieces in the group
+                for (const p of selectedGroup) {
+                    p.currentX += dx;
+                    p.currentY += dy;
+                }
+
+                drawPuzzle();
+            }
+        }
+
+        function onMouseUp(e) {
+            if (selectedGroup) {
+                let merged = false;
+
+                // 1. Check for Piece-to-Piece Snapping (Merging Groups)
+                for (const pA of selectedGroup) {
+                    const neighbors = [
+                        { idx: pA.solIndex - cols, type: 'top', dx: 0, dy: -pieceHeight },
+                        { idx: pA.solIndex + cols, type: 'bottom', dx: 0, dy: pieceHeight },
+                        { idx: pA.solIndex - 1, type: 'left', dx: -pieceWidth, dy: 0 },
+                        { idx: pA.solIndex + 1, type: 'right', dx: pieceWidth, dy: 0 }
+                    ];
+
+                    for (const n of neighbors) {
+                        if (n.type === 'left' && pA.col === 0) continue;
+                        if (n.type === 'right' && pA.col === cols - 1) continue;
+
+                        const pB = pieces.find(p => p.solIndex === n.idx);
+                        if (!pB || pB.isLocked || selectedGroup.includes(pB)) continue;
+
+                        const targetX = pB.currentX - n.dx;
+                        const targetY = pB.currentY - n.dy;
+
+                        const dist = Math.hypot(pA.currentX - targetX, pA.currentY - targetY);
+
+                        if (dist < SNAP_DISTANCE) {
+                            const snapDx = targetX - pA.currentX;
+                            const snapDy = targetY - pA.currentY;
+
+                            for (const p of selectedGroup) {
+                                p.currentX += snapDx;
+                                p.currentY += snapDy;
+                            }
+
+                            const newGroup = [...selectedGroup, ...pB.group];
+                            for (const p of newGroup) {
+                                p.group = newGroup;
+                            }
+
+                            selectedGroup = newGroup;
+                            merged = true;
+                            break;
+                        }
+                    }
+                    if (merged) break;
+                }
+
+                // 2. Check for Group-to-Board Snapping (Locking)
+                let locked = false;
+
+                // First, check for exact locking (both X and Y match)
+                for (const p of selectedGroup) {
+                    const dist = Math.hypot(p.currentX - p.targetX, p.currentY - p.targetY);
+                    if (dist < SNAP_DISTANCE) {
+                        const snapDx = p.targetX - p.currentX;
+                        const snapDy = p.targetY - p.currentY;
+
+                        for (const groupPiece of selectedGroup) {
+                            groupPiece.currentX += snapDx;
+                            groupPiece.currentY += snapDy;
+                            groupPiece.isLocked = true;
+                        }
+                        locked = true;
+                        break;
+                    }
+                }
+
+                // 3. Check for Border Axis Snapping (if not already locked)
+                if (!locked) {
+                    for (const p of selectedGroup) {
+                        let snappedAxis = false;
+                        let snapDx = 0;
+                        let snapDy = 0;
+
+                        // Top Edge
+                        if (p.row === 0 && Math.abs(p.currentY - p.targetY) < SNAP_DISTANCE) {
+                            snapDy = p.targetY - p.currentY;
+                            snappedAxis = true;
+                        }
+                        // Bottom Edge
+                        else if (p.row === rows - 1 && Math.abs(p.currentY - p.targetY) < SNAP_DISTANCE) {
+                            snapDy = p.targetY - p.currentY;
+                            snappedAxis = true;
+                        }
+
+                        // Left Edge
+                        if (p.col === 0 && Math.abs(p.currentX - p.targetX) < SNAP_DISTANCE) {
+                            snapDx = p.targetX - p.currentX;
+                            snappedAxis = true;
+                        }
+                        // Right Edge
+                        else if (p.col === cols - 1 && Math.abs(p.currentX - p.targetX) < SNAP_DISTANCE) {
+                            snapDx = p.targetX - p.currentX;
+                            snappedAxis = true;
+                        }
+
+                        if (snappedAxis) {
+                            for (const groupPiece of selectedGroup) {
+                                groupPiece.currentX += snapDx;
+                                groupPiece.currentY += snapDy;
+                            }
+                            // We don't lock it yet, just snap the axis
+                            break;
+                        }
+                    }
+                }
+
+                if (locked) {
+                    checkWin();
+                }
+
+                selectedGroup = null;
+                clickedPiece = null;
+                sortPieces(); // Re-sort to sink the group if it's big
+                drawPuzzle();
+            }
+        }
+
+        // Touch Support
+        function onTouchStart(e) {
+            e.preventDefault();
+            const touch = e.touches[0];
+            const mouseEvent = new MouseEvent("mousedown", {
+                clientX: touch.clientX,
+                clientY: touch.clientY
+            });
+            canvas.dispatchEvent(mouseEvent);
+        }
+        function onTouchMove(e) {
+            e.preventDefault();
+            const touch = e.touches[0];
+            const mouseEvent = new MouseEvent("mousemove", {
+                clientX: touch.clientX,
+                clientY: touch.clientY
+            });
+            canvas.dispatchEvent(mouseEvent);
+        }
+        function onTouchEnd(e) {
+            e.preventDefault();
+            const mouseEvent = new MouseEvent("mouseup", {});
+            canvas.dispatchEvent(mouseEvent);
+        }
+
+        function checkWin() {
+            const allLocked = pieces.every(p => p.isLocked);
+            if (allLocked) {
+                statusDiv.innerText = "🎉 Puzzle Completed! 🎉";
+            }
+        }
+    </script>
+</body>
+
+</html>
